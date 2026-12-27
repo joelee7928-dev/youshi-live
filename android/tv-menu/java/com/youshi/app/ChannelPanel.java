@@ -951,7 +951,8 @@ public final class ChannelPanel extends FrameLayout {
             return out;
         }
         Channel ch = channels.get(chItem.channelIndex);
-        if (!ch.isWeb()) {
+        if (!ch.isWeb() || ch.cctvSlug == null) {
+            // 回看走央视网时移，只有央视频道有对应源；卫视网页节目单无回放入口。
             out.add(new Item("该频道暂不支持回看",
                     ch.sourceLabel() + " · " + ch.name, KIND_STATE));
             return out;

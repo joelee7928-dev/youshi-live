@@ -1403,24 +1403,23 @@ public class MainActivity extends Activity {
             Toast.makeText(this, "已返回直播：" + ch.name, Toast.LENGTH_SHORT).show();
             return;
         }
-        boolean sameChannel = index == currentIndex;
-        boolean pageReady = sameChannel && jsReady && !onPlayerPage && !stuck;
-        // 同频道且网页已就绪时不要重载直播页，避免与回看点击竞态。
-        if (!pageReady) switchTo(index);
-        else {
-            userChangedChannel = true;
-            pendingLastPid = "";
+        // 央视频网页节目单条目不可点（无回放入口），央视回看改走央视网
+        // 播放器时移；卫视在央视网无对应源，明确不支持，不再假装能点。
+        if (ch.cctvSlug == null || program.st <= 0) {
+            Toast.makeText(this, "该频道暂不支持回看", Toast.LENGTH_SHORT).show();
+            return;
         }
-        // switchTo 会清掉待回看状态，所以在换台之后再登记。
+        Log.i(TAG, "replay request " + ch.name + " st=" + program.st);
+        switchTo(index, false);
+        userChangedChannel = true;
+        pendingLastPid = "";
+        // switchTo 会清掉待回看状态，所以在换台之后再登记；
+        // 随后整页加载央视网直播页，页面就绪后注入脚本按 st 时移回看。
         pendingReplayPid = ch.pid;
         pendingReplayProgram = program;
         pendingReplayDeadline = SystemClock.uptimeMillis() + 45_000L;
         pendingReplayRetries = 0;
-        if (pageReady) {
-            ui.postDelayed(new Runnable() {
-                @Override public void run() { maybeExecutePendingReplay(); }
-            }, 350);
-        }
+        web.loadUrl(ch.fallbackUrl());
     }
 
     private void clearPendingReplay() {
@@ -1447,10 +1446,12 @@ public class MainActivity extends Activity {
         String expr = "window.__YSPTV?window.__YSPTV.replay("
                 + JSONObject.quote(program.name) + ","
                 + JSONObject.quote(program.startText == null ? "" : program.startText)
-                + "):'NOJS'";
+                + "," + program.st + "):'NOJS'";
         try {
             web.evaluateJavascript(expr, new android.webkit.ValueCallback<String>() {
                 @Override public void onReceiveValue(String v) {
+                    Log.i(TAG, "replay result " + v + " url="
+                            + (web.getUrl() == null ? "" : web.getUrl()));
                     if (v != null && v.contains("CLICK")) {
                         clearPendingReplay();
                         waiting = false;
@@ -1461,7 +1462,7 @@ public class MainActivity extends Activity {
                                 "正在回看：" + program.name,
                                 Toast.LENGTH_SHORT).show();
                     } else if (pendingReplayProgram == program
-                            && pendingReplayRetries < 6) {
+                            && pendingReplayRetries < 20) {
                         pendingReplayRetries++;
                         ui.postDelayed(new Runnable() {
                             @Override public void run() {

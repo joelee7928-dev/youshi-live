@@ -117,6 +117,10 @@ public class MainActivity extends Activity {
     /** 主源 + 备用源都没出画面，停下来等用户按 OK 重试。 */
     private boolean stuck = false;
     private boolean jsReady = false;
+    /** 待执行的回看（央视网页面就绪后按节目开始时间戳时移）。 */
+    private EpgManager.Program pendingReplayProgram;
+    private long pendingReplayDeadline = 0L;
+    private int pendingReplayRetries = 0;
     private long ignorePlayingUntil = 0L;
     private long lastZapAt = 0L;
     private String domProgram = "";
@@ -968,6 +972,9 @@ public class MainActivity extends Activity {
                     playExternal(pendingPlayUrl);
                 } else {
                     inject();
+                    ui.postDelayed(new Runnable() {
+                        @Override public void run() { maybeExecutePendingReplay(); }
+                    }, 350);
                 }
             }
 
@@ -1097,6 +1104,7 @@ public class MainActivity extends Activity {
 
     private void switchTo(int index) {
         if (index < 0 || index >= channels.size()) return;
+        pendingReplayProgram = null;
         currentIndex = index;
         Channel ch = channels.get(index);
 
@@ -1830,26 +1838,72 @@ public class MainActivity extends Activity {
                             switchTo(currentIndex);
                             return;
                         }
-                        String expr = "window.__YSPTV?window.__YSPTV.replay("
-                                + org.json.JSONObject.quote(pr.name) + ","
-                                + org.json.JSONObject.quote(pr.startText) + "):'NOJS'";
-                        web.evaluateJavascript(expr, new android.webkit.ValueCallback<String>() {
-                            @Override public void onReceiveValue(String v) {
-                                if (v != null && v.contains("CLICK")) {
-                                    Toast.makeText(MainActivity.this,
-                                            "正在回看：" + pr.name, Toast.LENGTH_SHORT).show();
-                                } else {
-                                    Toast.makeText(MainActivity.this,
-                                            "该节目在页面节目单里没找到回放入口，可能不支持回看",
-                                            Toast.LENGTH_LONG).show();
-                                }
-                            }
-                        });
+                        // 央视频网页节目单条目不可点（无回放入口，旧逻辑点到
+                        // 「正在播」标题就误报正在回看），央视回看改走央视网
+                        // 播放器时移；卫视在央视网无对应源，明确不支持。
+                        Channel cur = channels.get(currentIndex);
+                        if (cur.cctvSlug == null || pr.st <= 0) {
+                            Toast.makeText(MainActivity.this,
+                                    "该频道暂不支持回看", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        Log.i(TAG, "replay request " + cur.name + " st=" + pr.st);
+                        pendingReplayProgram = pr;
+                        pendingReplayDeadline =
+                                SystemClock.uptimeMillis() + 45_000L;
+                        pendingReplayRetries = 0;
+                        web.loadUrl(cur.fallbackUrl());
                     }
                 })
                 .setNegativeButton("取消", null)
                 .show();
         if (dlg.getListView() != null) dlg.getListView().setSelection(sel);
+    }
+
+    /** 央视网页面就绪后执行待回看：注入脚本按节目开始时间戳时移。 */
+    private void maybeExecutePendingReplay() {
+        final EpgManager.Program program = pendingReplayProgram;
+        if (program == null) return;
+        if (SystemClock.uptimeMillis() > pendingReplayDeadline) {
+            pendingReplayProgram = null;
+            Toast.makeText(this, "回看入口加载超时，请重新选择节目",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!jsReady || onPlayerPage) return;
+        String expr = "window.__YSPTV?window.__YSPTV.replay("
+                + JSONObject.quote(program.name) + ","
+                + JSONObject.quote(program.startText == null ? "" : program.startText)
+                + "," + program.st + "):'NOJS'";
+        try {
+            web.evaluateJavascript(expr, new android.webkit.ValueCallback<String>() {
+                @Override public void onReceiveValue(String v) {
+                    Log.i(TAG, "replay result " + v + " url="
+                            + (web.getUrl() == null ? "" : web.getUrl()));
+                    if (v != null && v.contains("CLICK")) {
+                        pendingReplayProgram = null;
+                        Toast.makeText(MainActivity.this,
+                                "正在回看：" + program.name,
+                                Toast.LENGTH_SHORT).show();
+                    } else if (pendingReplayProgram == program
+                            && pendingReplayRetries < 20) {
+                        pendingReplayRetries++;
+                        ui.postDelayed(new Runnable() {
+                            @Override public void run() {
+                                maybeExecutePendingReplay();
+                            }
+                        }, 1500);
+                    } else if (pendingReplayProgram == program) {
+                        pendingReplayProgram = null;
+                        Toast.makeText(MainActivity.this,
+                                "回看入口没加载出来，请重新选择节目",
+                                Toast.LENGTH_LONG).show();
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            pendingReplayProgram = null;
+        }
     }
 
     private void setupGestures() {

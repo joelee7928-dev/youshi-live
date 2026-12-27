@@ -707,9 +707,26 @@
             try { return go(url, labels); } catch (e) { return 'ERR'; }
         },
 
-        /** 回看：按节目名/开始时间在页面节目单里找可点项并点击。 */
-        replay: function (name, start) {
+        /**
+         * 回看：央视频网页节目单条目没有点击处理（实测其 tv 页脚本：
+         * 节目单只有展开/换日/换台三个点击，条目本身不可点），
+         * 所以央视回看改走央视网 tv.cctv.com 播放器的时移参数：
+         * playerParas.st = 节目开始时间戳（秒），再 createLivePlayer 重建播放器，
+         * 与央视网页面自己「回看」按钮的点击处理完全一致。
+         * st 为节目开始 epoch 秒；不在央视网页面或参数未就绪返回 'NOTFOUND' 待重试。
+         */
+        replay: function (name, start, st) {
             try {
+                if (String(location.hostname).indexOf('cctv.com') >= 0) {
+                    if (st && window.playerParas &&
+                            typeof window.createLivePlayer === 'function') {
+                        window.playerParas.ruleVisible = true;
+                        window.playerParas.st = String(st);
+                        window.createLivePlayer(window.playerParas);
+                        return 'CLICK';
+                    }
+                    return 'NOTFOUND';
+                }
                 var all = document.querySelectorAll('*');
                 var n = all.length > 20000 ? 20000 : all.length;
                 var best = null;
@@ -724,8 +741,9 @@
                         if (start && (c.textContent || '').indexOf(start) >= 0) hasStart = true;
                         c = c.parentElement; up++;
                     }
+                    // 只认真正可点的条目：节目名也会出现在「正在播」标题等
+                    // 不可点位置，点那里没反应还会误报成功。
                     if (pointer && hasStart) { best = el; break; }
-                    if (!best && hasStart) best = el;
                 }
                 if (!best) return 'NOTFOUND';
                 var target = best, up2 = 0;
