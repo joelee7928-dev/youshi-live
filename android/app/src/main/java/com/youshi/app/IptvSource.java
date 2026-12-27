@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -183,13 +184,15 @@ public final class IptvSource {
 
     /**
      * 极简 M3U 解析：只关心 #EXTINF 的 group-title 与名称、以及紧随其后的 URL 行。
-     * 同名同分组的台保留第一个（服务端已做过一轮去重，这里只防外部源重复追加）。
+     * 同名同分组合并、后续条目作备用源（主源失效/有声无画时自动切换）。
      */
     public static List<Channel> parse(String m3u) {
         List<Channel> out = new ArrayList<>();
         if (m3u == null || m3u.isEmpty()) return out;
 
-        Map<String, Boolean> seen = new LinkedHashMap<>();
+        // 同名同分组合并为一个频道，后续条目保留为备用源
+        Map<String, List<String>> urlsByKey = new LinkedHashMap<>();
+        Map<String, String[]> metaByKey = new java.util.HashMap<>();
         String pendingGroup = "";
         String pendingName = "";
 
@@ -205,21 +208,42 @@ public final class IptvSource {
                 }
                 continue;
             }
-            // URL 行
             if (pendingName.isEmpty()) continue;
             String name = pendingName;
             pendingName = "";
             String group = pendingGroup;
-            // 只保留 http/https：rtp/udp 组播在 WebView 播放器里播不了，
-            // 先滤掉再记去重，避免组播条目占位挡掉同名 http 条目
             if (!line.startsWith("http://") && !line.startsWith("https://")) continue;
             String key = group + "|" + name;
-            if (seen.containsKey(key)) continue;
-            seen.put(key, Boolean.TRUE);
-            String pid = "iptv:" + md5(key).substring(0, 12);
-            out.add(new Channel(out.size() + 49, name, pid, line, group));
+            List<String> urls = urlsByKey.get(key);
+            if (urls == null) {
+                urls = new ArrayList<>();
+                urlsByKey.put(key, urls);
+                metaByKey.put(key, new String[]{group, name});
+            }
+            if (!urls.contains(line)) urls.add(line);
+        }
+        for (Map.Entry<String, List<String>> e : urlsByKey.entrySet()) {
+            String[] meta = metaByKey.get(e.getKey());
+            List<String> urls = orderUrls(e.getValue());
+            String pid = "iptv:" + md5(e.getKey()).substring(0, 12);
+            out.add(new Channel(out.size() + 49, meta[1], pid, urls.get(0), meta[0],
+                    urls.subList(1, urls.size())));
         }
         return out;
+    }
+
+    /** 纯音频流特征（电台聚合等）：这类条目排到同名源最后，避免占掉主源导致有声无画。 */
+    static boolean audioLike(String url) {
+        String u = url == null ? "" : url.toLowerCase(Locale.ROOT);
+        return u.contains("qingting.fm") || u.contains("/64k") || u.contains("radio");
+    }
+
+    /** 主源优先非纯音频条目，其余按原顺序作备用源（最多保留 8 个源）。 */
+    static java.util.List<String> orderUrls(java.util.List<String> urls) {
+        java.util.List<String> out = new ArrayList<>();
+        for (String u : urls) if (!audioLike(u) && !out.contains(u)) out.add(u);
+        for (String u : urls) if (audioLike(u) && !out.contains(u)) out.add(u);
+        return out.size() > 8 ? new ArrayList<>(out.subList(0, 8)) : out;
     }
 
     /** 取 EXTINF 行的属性值，如 group-title="卫视"。 */

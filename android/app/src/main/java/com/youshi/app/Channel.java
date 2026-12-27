@@ -22,29 +22,47 @@ public final class Channel {
     public final String cctvSlug;
     /** 外部直播源（iptv 服务的 m3u8 直链）；内置频道为 null。 */
     public final String extUrl;
+    /** 同名备用源（去重时保留的后续条目），播放失败/有声无画时自动切换。 */
+    public final java.util.List<String> altUrls;
     /** 外部频道的分组名（来自 m3u 的 group-title），内置频道为空串。 */
     public final String group;
 
     public Channel(int no, String name, String pid, String cctvSlug) {
-        this(no, name, pid, cctvSlug, null, "");
+        this(no, name, pid, cctvSlug, null, "", null);
     }
 
     /** 外部直播源频道（iptv 项目 interface.m3u 的条目）。 */
     public Channel(int no, String name, String pid, String extUrl, String group) {
-        this(no, name, pid, null, extUrl, group);
+        this(no, name, pid, null, extUrl, group, null);
+    }
+
+    public Channel(int no, String name, String pid, String extUrl, String group,
+                   java.util.List<String> altUrls) {
+        this(no, name, pid, null, extUrl, group, altUrls);
     }
 
     private Channel(int no, String name, String pid, String cctvSlug,
-                    String extUrl, String group) {
+                    String extUrl, String group, java.util.List<String> altUrls) {
         this.no = no;
         this.name = name;
         this.pid = pid;
         this.cctvSlug = cctvSlug;
         this.extUrl = extUrl;
+        this.altUrls = altUrls == null ? java.util.Collections.emptyList()
+                : java.util.Collections.unmodifiableList(new ArrayList<>(altUrls));
         this.group = group == null ? "" : group;
     }
 
     /** 是否外部直播源频道（m3u8 直链，走内置 hls.js 播放页）。 */
+    /** 可用源总数（主源 + 备用源）。 */
+    public int urlCount() { return extUrl == null ? 0 : 1 + altUrls.size(); }
+
+    /** 第 i 个源地址（0 为主源），越界返回主源。 */
+    public String urlAt(int i) {
+        if (i <= 0 || altUrls.isEmpty()) return extUrl;
+        return altUrls.get(Math.min(i - 1, altUrls.size() - 1));
+    }
+
     public boolean isExternal() {
         return extUrl != null;
     }

@@ -108,6 +108,8 @@ public class MainActivity extends Activity {
     private String chromeVersion = "";
 
     private int currentIndex = 0;
+    /** 当前频道正在用的源序号（0 主源，其余备用源）。 */
+    private int altIndex = 0;
     private int digitBuf = -1;
     private long lastBackAt = 0L;
     /** 0 = 主源（央视频），1 = 备用源（央视网）。 */
@@ -1058,12 +1060,27 @@ public class MainActivity extends Activity {
 
             String phase = o.optString("phase", "");
             if ("no_audio".equals(phase) || "no_compatible_level".equals(phase)
-                    || "audio_only".equals(phase)) {
-                String ac = o.optString("audioCodec", "");
-                String msg = "audio_only".equals(phase)
-                        ? "该频道只有声音没有画面（视频编码本机可能不支持）"
-                        : "该频道没有声音" + (ac.isEmpty() ? "" : "（音频编码 " + ac + " 本机可能不支持）");
-                Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                    || "audio_only".equals(phase) || "fatal".equals(phase)) {
+                // 有声无画/无兼容档/播放致命错误：先自动切同名备用源，全部试完才提示
+                Channel cur = channels.isEmpty() ? null
+                        : channels.get(Math.max(0, Math.min(channels.size() - 1, currentIndex)));
+                if (cur != null && cur.isExternal() && altIndex + 1 < cur.urlCount()) {
+                    altIndex++;
+                    Toast.makeText(this, "正在切换备用源（" + (altIndex + 1) + "/"
+                            + cur.urlCount() + "）…", Toast.LENGTH_SHORT).show();
+                    waiting = true;
+                    ignorePlayingUntil = SystemClock.uptimeMillis() + PLAYING_GUARD_MS;
+                    navigateExternal(cur);
+                } else if (!"fatal".equals(phase)) {
+                    String ac = o.optString("audioCodec", "");
+                    String vc = o.optString("codec", "");
+                    String msg = "audio_only".equals(phase)
+                            ? "该频道只有声音没有画面"
+                                + (vc.startsWith("hev") || vc.startsWith("hvc")
+                                    ? "（视频编码本机可能不支持）" : "，可换其它频道/源")
+                            : "该频道没有声音" + (ac.isEmpty() ? "" : "（音频编码 " + ac + " 本机可能不支持）");
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
+                }
             }
 
             String now = o.optString("now", "");
@@ -1106,6 +1123,7 @@ public class MainActivity extends Activity {
         if (index < 0 || index >= channels.size()) return;
         pendingReplayProgram = null;
         currentIndex = index;
+        altIndex = 0;
         Channel ch = channels.get(index);
 
         attempt = 0;
@@ -1241,7 +1259,7 @@ public class MainActivity extends Activity {
 
     /** 外部直播源频道：走内置 hls.js 播放页（assets/player.html）。 */
     private void navigateExternal(final Channel ch) {
-        pendingPlayUrl = ch.extUrl;
+        pendingPlayUrl = ch.urlAt(altIndex);
         String cur = null;
         try { cur = web.getUrl(); } catch (Throwable ignored) {}
         if (jsReady && cur != null && cur.contains("player.html")) {

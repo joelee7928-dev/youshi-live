@@ -26,6 +26,8 @@ public final class Channel {
     public final String cctvSlug;
     /** m3u 直链；央视网页直播频道为 null。 */
     public final String extUrl;
+    /** 同名备用源（去重时保留的后续条目），播放失败/有声无画时自动切换。 */
+    public final java.util.List<String> altUrls;
     /** 分组名：网页源为央视/卫视，m3u 源来自 group-title。 */
     public final String group;
     /** 来源：央视网页直播 / 内置源 / 外部源。 */
@@ -33,22 +35,30 @@ public final class Channel {
 
     public Channel(int no, String name, String pid, String cctvSlug) {
         this(no, name, pid, cctvSlug, null,
-                name != null && name.startsWith("CCTV") ? "央视" : "卫视", SOURCE_WEB);
+                name != null && name.startsWith("CCTV") ? "央视" : "卫视", SOURCE_WEB, null);
     }
 
     /** m3u 直播源频道（内置源或用户添加的外部源）。 */
     public Channel(int no, String name, String pid, String extUrl, String group,
                    int source) {
-        this(no, name, pid, null, extUrl, group, source);
+        this(no, name, pid, null, extUrl, group, source, null);
+    }
+
+    public Channel(int no, String name, String pid, String extUrl, String group,
+                   int source, java.util.List<String> altUrls) {
+        this(no, name, pid, null, extUrl, group, source, altUrls);
     }
 
     private Channel(int no, String name, String pid, String cctvSlug,
-                    String extUrl, String group, int source) {
+                    String extUrl, String group, int source,
+                    java.util.List<String> altUrls) {
         this.no = no;
         this.name = name == null ? "" : name;
         this.pid = pid;
         this.cctvSlug = cctvSlug;
         this.extUrl = extUrl;
+        this.altUrls = altUrls == null ? java.util.Collections.emptyList()
+                : java.util.Collections.unmodifiableList(new ArrayList<>(altUrls));
         this.group = group == null || group.trim().isEmpty() ? "未分组" : group.trim();
         this.source = source;
     }
@@ -56,7 +66,7 @@ public final class Channel {
     /** 全局频道表重建时赋予连续台号，其余身份字段保持不变。 */
     public Channel withNo(int newNo) {
         return newNo == no ? this
-                : new Channel(newNo, name, pid, cctvSlug, extUrl, group, source);
+                : new Channel(newNo, name, pid, cctvSlug, extUrl, group, source, altUrls);
     }
 
     public boolean isWeb() { return source == SOURCE_WEB; }
@@ -70,6 +80,15 @@ public final class Channel {
     }
 
     /** 是否 m3u 直链频道（内置源/外部源均走 hls.js 播放页）。 */
+    /** 可用源总数（主源 + 备用源）。 */
+    public int urlCount() { return extUrl == null ? 0 : 1 + altUrls.size(); }
+
+    /** 第 i 个源地址（0 为主源），越界返回主源。 */
+    public String urlAt(int i) {
+        if (i <= 0 || altUrls.isEmpty()) return extUrl;
+        return altUrls.get(Math.min(i - 1, altUrls.size() - 1));
+    }
+
     public boolean isExternal() {
         return extUrl != null;
     }
