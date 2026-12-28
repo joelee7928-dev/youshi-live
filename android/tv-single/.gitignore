@@ -12,3 +12,6 @@
 
 # 原生库为构建产物，按 README 从 workflow 产出后放入
 src/main/jniLibs/*/*.so
+
+# 与 android/app/src/main/assets/iptv.zip 内容完全一致的预置源数据，仓库内只保留一份
+src/main/assets/iptv.zip
