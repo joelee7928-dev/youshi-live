@@ -1,0 +1,78 @@
+apply plugin: 'com.android.application'
+
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.13.0'
+    }
+}
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+android {
+    namespace 'com.youshi.app'
+    compileSdk 36
+    ndkVersion '27.2.12479018'
+
+    defaultConfig {
+        applicationId "com.youshi.app"
+        minSdk 24
+        // 去掉内置 Node 服务后不再需要 targetSdk 28 的 execmem 宽限，
+        // 恢复到更现代的 targetSdk（34：你之前定稿的稳定值，避免 35+ 的 edge-to-edge 全屏问题）。
+        targetSdk 34
+        versionCode 10
+        versionName "1.0.0"
+
+        ndk {
+            // 单版通用包：arm64 电视/手机 + v7a 旧机；
+            // 传 -PincludeEmulatorAbi 时额外打包 x86_64，用于本机模拟器回归测试。
+            def abis = ['arm64-v8a', 'armeabi-v7a']
+            if (project.hasProperty('includeEmulatorAbi')) abis += 'x86_64'
+            abiFilters abis as String[]
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+
+    sourceSets {
+        // 两形态共用代码（应用更新等）
+        main.java.srcDirs += ['../shared/java']
+        // mpv 原生库（由 GitHub Actions 从 mpv 开源源码编译产出）
+        main.jniLibs.srcDirs += ['src/main/jniLibs']
+    }
+
+    /* mpv 原生播放器 JNI 桥：CMakeLists.txt 链接 jniLibs/<abi>/libmpv.so 与 libavcodec.so */
+    externalNativeBuild {
+        cmake {
+            path 'src/main/cpp/CMakeLists.txt'
+            version '3.31.5'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packagingOptions {
+        resources.excludes += ['META-INF/*']
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}

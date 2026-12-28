@@ -1,0 +1,14 @@
+# 本地构建产物与临时文件
+/build/
+/.gradle/
+/.cxx/
+/local.properties
+
+# 签名产物
+*.apk
+*.idsig
+*.jks
+*.keystore
+
+# 原生库为构建产物，按 README 从 workflow 产出后放入
+src/main/jniLibs/*/*.so
