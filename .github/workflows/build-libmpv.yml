@@ -15,6 +15,8 @@ jobs:
             abi: arm64-v8a
           - arch: armv7l
             abi: armeabi-v7a
+          - arch: x86_64
+            abi: x86_64
 
     steps:
       - name: Install build dependencies
