@@ -101,7 +101,7 @@
    - 「设置 → 外部源 → 清理失效源」：**并发**检测外部源内每个频道的播放地址，自动移除失效频道
 6. **升级**：本包不参与应用内自动更新，需到 [GitHub Releases](https://github.com/joelee7928-dev/youshi-live/releases) 手动下载新版 APK 覆盖安装。
 
-> 原生库由 GitHub Actions workflow [`.github/workflows/build-libmpv.yml`](./.github/workflows/build-libmpv.yml) 从 mpv 开源源码交叉编译产出，未使用任何第三方闭源 App 的二进制。已在 Android 14 x86_64 模拟器上用本地 HLS 流实测 mpv 出画面及 WebView ↔ mpv 往返切台。
+> 原生库由 GitHub Actions workflow [`.github/workflows/build-libmpv.yml`](./.github/workflows/build-libmpv.yml) 从 mpv 开源源码交叉编译产出，未使用任何第三方闭源 App 的二进制。已在 Android 14 x86_64 模拟器上用本地 HLS 流实测 mpv 出画面及 WebView ↔ mpv 往返切台。源码位于 [`android/tv-single`](./android/tv-single)，构建步骤见 [`android/tv-single/README.md`](./android/tv-single/README.md)。
 
 ---
 
