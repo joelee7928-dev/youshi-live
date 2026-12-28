@@ -45,10 +45,10 @@ jobs:
           ls -lh prefix/${{ matrix.arch }}/lib/libmpv.so
           file prefix/${{ matrix.arch }}/lib/libmpv.so
 
-      - name: Upload libmpv.so (${{ matrix.abi }})
+      - name: Upload libmpv and its shared libraries (${{ matrix.abi }})
         uses: actions/upload-artifact@v4
         with:
           name: libmpv-${{ matrix.abi }}
-          path: mpv-android/buildscripts/prefix/${{ matrix.arch }}/lib/libmpv.so
+          path: mpv-android/buildscripts/prefix/${{ matrix.arch }}/lib/*.so
           if-no-files-found: error
           retention-days: 90
