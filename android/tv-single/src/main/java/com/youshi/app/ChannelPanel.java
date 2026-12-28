@@ -51,7 +51,8 @@ public final class ChannelPanel extends FrameLayout {
     public static final int ACTION_TEST_BUILTIN = 6;
     public static final int ACTION_TEST_EXTERNAL = 7;
     public static final int ACTION_REFRESH_BUILTIN = 8;
-    public static final int ACTION_CLEAN_INVALID = 9;
+    public static final int ACTION_CLEAN_INVALID_BUILTIN = 11;
+    public static final int ACTION_CLEAN_INVALID_EXTERNAL = 12;
     public static final int ACTION_TOGGLE_MPV = 10;
 
     public static final int STATE_NOT_ADDED = 0;
@@ -560,7 +561,8 @@ public final class ChannelPanel extends FrameLayout {
                     && action != ACTION_REFRESH_BUILTIN
                     && action != ACTION_TEST_EXTERNAL
                     && action != ACTION_TEST_BUILTIN
-                    && action != ACTION_CLEAN_INVALID) close();
+                    && action != ACTION_CLEAN_INVALID_BUILTIN
+                    && action != ACTION_CLEAN_INVALID_EXTERNAL) close();
             if (callback != null) callback.onSettingsAction(action);
             redraw();
         } else if (sel[0] == ROOT_EXTERNAL
@@ -836,8 +838,8 @@ public final class ChannelPanel extends FrameLayout {
                             externalState.status == STATE_LOADING ? "测试中…" : "测试源连通性",
                             KIND_ACTION, -1, ACTION_TEST_EXTERNAL, null, false, false));
                     out.add(new Item("清理失效源",
-                            "逐个测试并移除连不通的频道",
-                            KIND_ACTION, -1, ACTION_CLEAN_INVALID, null, false, false));
+                            "逐个测试并移除连不通的外部频道",
+                            KIND_ACTION, -1, ACTION_CLEAN_INVALID_EXTERNAL, null, false, false));
                 }
             } else {
                 // sel[1] == 0 内置源管理
@@ -848,8 +850,8 @@ public final class ChannelPanel extends FrameLayout {
                         builtinState.status == STATE_LOADING ? "正在加载…" : "重新拉取播放列表",
                         KIND_ACTION, -1, ACTION_REFRESH_BUILTIN, null, false, false));
                 out.add(new Item("清理失效源",
-                        "逐个测试并移除连不通的频道",
-                        KIND_ACTION, -1, ACTION_CLEAN_INVALID, null, false, false));
+                        "逐个测试并移除连不通的内置频道",
+                        KIND_ACTION, -1, ACTION_CLEAN_INVALID_BUILTIN, null, false, false));
             }
             return out;
         }
@@ -1040,6 +1042,7 @@ public final class ChannelPanel extends FrameLayout {
             case STATE_NOT_ADDED:
                 return builtin ? "未加载" : "未添加";
             case STATE_LOADING:
+                if (!state.message.isEmpty()) return state.message;
                 return state.count > 0 ? "刷新中 · " + state.count + " 个频道"
                         : "加载中…";
             case STATE_READY:

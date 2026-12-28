@@ -107,6 +107,8 @@ public class MainActivity extends Activity {
             ChannelPanel.SourceState.notAdded();
     private String externalUrl = "";
     private boolean builtinManualToast;
+    private boolean cleaningBuiltin;
+    private boolean cleaningExternal;
     private boolean externalManualToast;
     private String pendingLastPid = "";
     private boolean userChangedChannel;
@@ -778,32 +780,73 @@ public class MainActivity extends Activity {
         testPlaylist(externalUrl, false);
     }
 
-    /** 清理失效源：后台并发测试外部源频道连通性，移除连不通的，刷新列表。 */
-    private void cleanInvalidSource() {
-        if (externalUrl.trim().isEmpty()) {
+    /**
+     * 清理失效源：按菜单上下文清理内置源或外部源。后台并发逐个测试频道
+     * 的全部源地址（主源+备用源），只移除失效地址，全部失效才移除频道；
+     * 失效地址以哈希存入 prefs 黑名单，自动刷新解析时过滤，不会被恢复；
+     * 手动刷新源时清除黑名单恢复全部。清理在后台进行，不阻塞播放。
+     */
+    private void cleanInvalidSource(final boolean builtin) {
+        final String label = builtin ? "内置源" : "外部源";
+        if (!builtin && externalUrl.trim().isEmpty()) {
             Toast.makeText(this, "未添加外部源", Toast.LENGTH_SHORT).show();
             return;
         }
-        if (externalChannels.isEmpty()) {
-            Toast.makeText(this, "外部源暂无频道", Toast.LENGTH_SHORT).show();
+        if (builtin ? cleaningBuiltin : cleaningExternal) {
+            Toast.makeText(this, "正在清理" + label + "失效源，请稍候",
+                    Toast.LENGTH_SHORT).show();
             return;
         }
-        externalState = ChannelPanel.SourceState.loading(
-                externalChannels.size(), "正在清理失效源…");
-        syncPanelData();
-        final List<Channel> snapshot = new ArrayList<>(externalChannels);
-        final List<Channel> valid = Collections.synchronizedList(new ArrayList<Channel>());
-        final AtomicInteger removed = new AtomicInteger(0);
-        final int concurrency = Math.min(8, snapshot.size());
+        final List<Channel> snapshot = new ArrayList<>(
+                builtin ? builtinChannels : externalChannels);
+        if (snapshot.isEmpty()) {
+            Toast.makeText(this, label + "暂无频道", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (builtin) cleaningBuiltin = true; else cleaningExternal = true;
+        setCleanState(builtin, snapshot.size(),
+                "正在清理" + label + "失效源… 0/" + snapshot.size());
+        Toast.makeText(this, "正在清理" + label + "失效源（共 "
+                + snapshot.size() + " 个频道）…", Toast.LENGTH_LONG).show();
+
+        final java.util.Set<String> dead = Collections.synchronizedSet(
+                new java.util.HashSet<String>());
+        final AtomicInteger removedChannels = new AtomicInteger(0);
+        final AtomicInteger removedUrls = new AtomicInteger(0);
+        final AtomicInteger tested = new AtomicInteger(0);
+        final int concurrency = Math.min(16, snapshot.size());
         final ExecutorService pool = Executors.newFixedThreadPool(concurrency);
         final CountDownLatch latch = new CountDownLatch(snapshot.size());
         for (final Channel ch : snapshot) {
             pool.execute(new Runnable() {
                 @Override public void run() {
                     try {
-                        if (testUrlConnect(ch.urlAt(0))) valid.add(ch);
-                        else removed.incrementAndGet();
+                        int alive = 0;
+                        for (int i = 0; i < ch.urlCount(); i++) {
+                            String url = ch.urlAt(i);
+                            if (testUrlConnect(url)) {
+                                alive++;
+                            } else {
+                                dead.add(urlHash(url));
+                                removedUrls.incrementAndGet();
+                            }
+                        }
+                        if (alive == 0) removedChannels.incrementAndGet();
                     } finally {
+                        int done = tested.incrementAndGet();
+                        if (done % 100 == 0 && done < snapshot.size()) {
+                            final int fdone = done;
+                            ui.post(new Runnable() {
+                                @Override public void run() {
+                                    if (isFinishing()) return;
+                                    if (builtin ? cleaningBuiltin : cleaningExternal) {
+                                        setCleanState(builtin, snapshot.size(),
+                                                "正在清理" + label + "失效源… "
+                                                        + fdone + "/" + snapshot.size());
+                                    }
+                                }
+                            });
+                        }
                         latch.countDown();
                     }
                 }
@@ -817,27 +860,108 @@ public class MainActivity extends Activity {
                 pool.shutdown();
                 ui.post(new Runnable() {
                     @Override public void run() {
+                        if (builtin) cleaningBuiltin = false;
+                        else cleaningExternal = false;
                         if (isFinishing()) return;
-                        externalChannels = valid.isEmpty()
-                                ? Collections.<Channel>emptyList() : valid;
+                        // 合并进黑名单并持久化；对当前列表过滤（清理期间
+                        // 若自动刷新换了新列表，同样生效，不回退旧快照）。
+                        java.util.Set<String> merged = deadHashes(builtin);
+                        merged.addAll(dead);
+                        saveDeadHashes(builtin, merged);
+                        List<Channel> filtered = filterDeadChannels(
+                                builtin ? builtinChannels : externalChannels, merged);
+                        if (builtin) builtinChannels = filtered;
+                        else externalChannels = filtered;
                         rebuildChannels();
-                        externalState = new ChannelPanel.SourceState(
-                                externalChannels.isEmpty()
+                        String msg = removedUrls.get() > 0
+                                ? "已清理 " + removedChannels.get() + " 个失效频道、"
+                                        + removedUrls.get() + " 个失效源，剩余 "
+                                        + filtered.size() + " 个频道"
+                                : "全部连通，共 " + filtered.size() + " 个频道";
+                        ChannelPanel.SourceState state = new ChannelPanel.SourceState(
+                                filtered.isEmpty()
                                         ? ChannelPanel.STATE_EMPTY
                                         : ChannelPanel.STATE_READY,
-                                externalChannels.size(),
-                                removed.get() > 0
-                                        ? "已清理 " + removed.get() + " 个失效频道，剩余 " + externalChannels.size() + " 个"
-                                        : "全部连通，共 " + externalChannels.size() + " 个频道",
-                                externalUrl);
+                                filtered.size(), msg, builtin ? "" : externalUrl);
+                        if (builtin) builtinState = state; else externalState = state;
                         syncPanelData();
                         Toast.makeText(MainActivity.this,
-                                "清理完成：移除 " + removed.get() + " 个失效频道，剩余 " + externalChannels.size() + " 个",
-                                Toast.LENGTH_LONG).show();
+                                label + "清理完成：" + msg, Toast.LENGTH_LONG).show();
                     }
                 });
             }
-        }, "ysp-clean-invalid").start();
+        }, "ysp-clean-invalid-" + (builtin ? "builtin" : "external")).start();
+    }
+
+    private void setCleanState(boolean builtin, int count, String message) {
+        ChannelPanel.SourceState state = new ChannelPanel.SourceState(
+                ChannelPanel.STATE_LOADING, count, message,
+                builtin ? "" : externalUrl);
+        if (builtin) builtinState = state; else externalState = state;
+        syncPanelData();
+    }
+
+    // ===================== 失效源黑名单（持久化） =====================
+
+    private static String deadKey(boolean builtin) {
+        return builtin ? "dead_url_hashes_builtin" : "dead_url_hashes_external";
+    }
+
+    private java.util.Set<String> deadHashes(boolean builtin) {
+        java.util.Set<String> set = getSharedPreferences("youshi_prefs", MODE_PRIVATE)
+                .getStringSet(deadKey(builtin), null);
+        return set == null ? new java.util.HashSet<String>()
+                : new java.util.HashSet<>(set);
+    }
+
+    private void saveDeadHashes(boolean builtin, java.util.Set<String> hashes) {
+        getSharedPreferences("youshi_prefs", MODE_PRIVATE).edit()
+                .putStringSet(deadKey(builtin), new java.util.HashSet<>(hashes))
+                .apply();
+    }
+
+    private void clearDeadHashes(boolean builtin) {
+        getSharedPreferences("youshi_prefs", MODE_PRIVATE).edit()
+                .remove(deadKey(builtin)).apply();
+    }
+
+    /** 失效地址只存 SHA-256 哈希，不在 prefs 里留明文流地址。 */
+    private static String urlHash(String url) {
+        try {
+            byte[] b = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest((url == null ? "" : url)
+                            .getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format(Locale.ROOT, "%02x", x));
+            return sb.toString();
+        } catch (Throwable t) {
+            return Integer.toHexString((url == null ? "" : url).hashCode());
+        }
+    }
+
+    /** 按黑名单过滤频道：只去掉失效地址，全部失效的频道才移除。 */
+    private List<Channel> filterDeadChannels(List<Channel> list,
+                                             java.util.Set<String> dead) {
+        if (list == null || list.isEmpty() || dead == null || dead.isEmpty()) {
+            return list == null ? Collections.<Channel>emptyList() : list;
+        }
+        List<Channel> out = new ArrayList<>(list.size());
+        for (Channel ch : list) {
+            List<String> alive = new ArrayList<>();
+            for (int i = 0; i < ch.urlCount(); i++) {
+                String url = ch.urlAt(i);
+                if (!dead.contains(urlHash(url))) alive.add(url);
+            }
+            if (alive.isEmpty()) continue;
+            if (alive.size() == ch.urlCount()) {
+                out.add(ch);
+            } else {
+                out.add(new Channel(ch.no, ch.name, ch.pid, alive.get(0),
+                        ch.group, ch.source,
+                        alive.subList(1, alive.size())));
+            }
+        }
+        return out;
     }
 
     /** 单 URL 连通性测试：GET 带 Range 头，判断是否返回 2xx。超时 5 秒。 */
@@ -870,8 +994,10 @@ public class MainActivity extends Activity {
                 boolean manual = builtinManualToast;
                 builtinManualToast = false;
                 if (ok) {
-                    builtinChannels = list == null
-                            ? Collections.<Channel>emptyList() : list;
+                    // 手动刷新成功视为重新拉取：清黑名单恢复全部频道；
+                    // 10 分钟自动刷新不清除，清理效果不会被冲掉。
+                    if (manual) clearDeadHashes(true);
+                    builtinChannels = filterDeadChannels(list, deadHashes(true));
                     builtinState = new ChannelPanel.SourceState(
                             builtinChannels.isEmpty()
                                     ? ChannelPanel.STATE_EMPTY
@@ -906,8 +1032,8 @@ public class MainActivity extends Activity {
             boolean manual = externalManualToast;
             externalManualToast = false;
             if (ok) {
-                externalChannels = list == null
-                        ? Collections.<Channel>emptyList() : list;
+                if (manual) clearDeadHashes(false);
+                externalChannels = filterDeadChannels(list, deadHashes(false));
                 externalState = new ChannelPanel.SourceState(
                         externalChannels.isEmpty()
                                 ? ChannelPanel.STATE_EMPTY
@@ -1608,8 +1734,11 @@ public class MainActivity extends Activity {
             case ChannelPanel.ACTION_TEST_BUILTIN:
                 testBuiltinSource();
                 break;
-            case ChannelPanel.ACTION_CLEAN_INVALID:
-                cleanInvalidSource();
+            case ChannelPanel.ACTION_CLEAN_INVALID_BUILTIN:
+                cleanInvalidSource(true);
+                break;
+            case ChannelPanel.ACTION_CLEAN_INVALID_EXTERNAL:
+                cleanInvalidSource(false);
                 break;
             case ChannelPanel.ACTION_TOGGLE_MPV:
                 preferMpv = !preferMpv;
@@ -1740,6 +1869,7 @@ public class MainActivity extends Activity {
     private void deleteExternalSource() {
         iptv.invalidateExternal();
         externalUrl = "";
+        clearDeadHashes(false);
         IptvSource.clearExternalUrl(this);
         externalChannels = Collections.emptyList();
         externalState = ChannelPanel.SourceState.notAdded();
