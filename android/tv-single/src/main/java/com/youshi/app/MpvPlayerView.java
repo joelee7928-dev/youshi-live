@@ -57,6 +57,11 @@ public class MpvPlayerView extends FrameLayout implements SurfaceHolder.Callback
         return player.isAvailable();
     }
 
+    /** 读取 mpv 属性（如 playback-time / core-idle），未初始化时返回 null。 */
+    public String getProperty(String name) {
+        return player.getProperty(name);
+    }
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         if (released) return;

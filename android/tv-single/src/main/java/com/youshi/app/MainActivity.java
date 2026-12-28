@@ -120,6 +120,10 @@ public class MainActivity extends Activity {
     private MpvPlayerView mpvView = null;
     /** 外部 m3u 源是否优先使用 mpv 原生播放器。 */
     private boolean preferMpv = true;
+    /** 当前是否由 mpv 实际播放（此时 WebView 必须已停，避免双声音）。 */
+    private boolean mpvActive = false;
+    /** mpv 模式下轮询播放状态、撤黑幕的任务。 */
+    private Runnable mpvPoll;
 
     private String desktopUa = "";
     private String chromeVersion = "";
@@ -1094,11 +1098,14 @@ public class MainActivity extends Activity {
             public void onPageStarted(WebView v, String url, Bitmap favicon) {
                 jsReady = false;
                 onPlayerPage = url != null && url.contains("player.html");
-                if (!onPlayerPage) inject();
+                // mpv 播放中 WebView 已停到空白页，不要再注入/上报
+                if (!onPlayerPage && !mpvActive) inject();
             }
 
             @Override
             public void onPageFinished(WebView v, String url) {
+                // mpv 播放中：播放页晚加载完也不能在 WebView 里重播同一频道（双声音）
+                if (mpvActive) return;
                 if (onPlayerPage) {
                     jsReady = true;
                     playExternal(pendingPlayUrl);
@@ -1187,7 +1194,7 @@ public class MainActivity extends Activity {
     }
 
     private void handleState(String json) {
-        if (json == null) return;
+        if (json == null || mpvActive) return;
         try {
             JSONObject o = new JSONObject(json);
 
@@ -1303,6 +1310,30 @@ public class MainActivity extends Activity {
             @Override public void run() {
                 if (!waiting) return;
 
+                if (mpvActive) {
+                    // mpv 模式没有 WebView 上报：直接查 mpv 状态，播起来就撤黑幕
+                    if (mpvIsPlaying()) {
+                        waiting = false;
+                        stuck = false;
+                        attempt = 0;
+                        cancelWatchdog();
+                        overlay.hide();
+                        return;
+                    }
+                    // 超时仍没播起来：有备用源先切备用源，全部试完才明确提示
+                    if (ch.isExternal() && altIndex + 1 < ch.urlCount()) {
+                        altIndex++;
+                        Toast.makeText(MainActivity.this, "正在切换备用源（" + (altIndex + 1)
+                                + "/" + ch.urlCount() + "）…", Toast.LENGTH_SHORT).show();
+                        ignorePlayingUntil = SystemClock.uptimeMillis() + PLAYING_GUARD_MS;
+                        navigateExternal(ch);
+                        ui.postDelayed(this, SWITCH_TIMEOUT_MS);
+                    } else {
+                        fail("这个频道暂时出不来画面，按 OK 重试");
+                    }
+                    return;
+                }
+
                 // 超时了。但如果播放器明明在正常加载（片源已挂上、正在缓冲），
                 // 说明是「慢」不是「死」，多给一次宽限，别把能播的台切走。
                 boolean loading = lastHasSrc || lastReadyState >= 1;
@@ -1371,6 +1402,7 @@ public class MainActivity extends Activity {
             navigateExternal(ch);
             return;
         }
+        mpvActive = false;
         hideMpv();
         final String url = ch.primaryUrl();
         if (!jsReady) {
@@ -1402,19 +1434,86 @@ public class MainActivity extends Activity {
 
     /** 停止 mpv 播放并隐藏原生视图，切回 WebView。 */
     private void hideMpv() {
+        cancelMpvPoll();
         if (mpvView == null || mpvView.getVisibility() == View.GONE) return;
         try { mpvView.stop(); } catch (Throwable ignored) {}
         mpvView.setVisibility(View.GONE);
+    }
+
+    /**
+     * 真正停掉 WebView 播放：mpv 出声前必须调用，否则 WebView 残留的
+     * 央视网页/上一频道声音会与 mpv 同时响（双声音）。player.html 有定时
+     * unmute，静音压不住，只能停流并清页。
+     */
+    private void stopWebPlayback() {
+        try {
+            web.evaluateJavascript("(function(){try{window.YSPPLAY&&window.YSPPLAY.stop();}catch(e){}"
+                    + "try{var m=document.querySelectorAll('video,audio');"
+                    + "for(var i=0;i<m.length;i++){m[i].pause();m[i].removeAttribute('src');m[i].load();}}catch(e){}})()", null);
+        } catch (Throwable ignored) {}
+        try { web.stopLoading(); } catch (Throwable ignored) {}
+        jsReady = false;
+        onPlayerPage = false;
+        try { web.loadUrl("about:blank"); } catch (Throwable ignored) {}
+    }
+
+    /** mpv 是否已在实际播放（有播放进度且不在空转）。 */
+    private boolean mpvIsPlaying() {
+        if (mpvView == null || !mpvActive) return false;
+        try {
+            String t = mpvView.getProperty("playback-time");
+            if (t != null && Double.parseDouble(t) > 0) return true;
+            String idle = mpvView.getProperty("core-idle");
+            String path = mpvView.getProperty("path");
+            return "no".equals(idle) && path != null && !path.isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void cancelMpvPoll() {
+        if (mpvPoll != null) {
+            ui.removeCallbacks(mpvPoll);
+            mpvPoll = null;
+        }
+    }
+
+    /** mpv 模式下等画面出来就撤黑幕（不等 WebView 上报，也不用等看门狗超时）。 */
+    private void startMpvPoll() {
+        cancelMpvPoll();
+        mpvPoll = new Runnable() {
+            @Override public void run() {
+                if (!mpvActive) return;
+                if (mpvIsPlaying()) {
+                    if (waiting) {
+                        waiting = false;
+                        stuck = false;
+                        attempt = 0;
+                        cancelWatchdog();
+                        overlay.hide();
+                    }
+                    return;
+                }
+                ui.postDelayed(this, 500);
+            }
+        };
+        ui.postDelayed(mpvPoll, 500);
     }
 
     /** 外部直播源频道：优先 mpv 原生播放，可切换回内置 hls.js 播放页。 */
     private void navigateExternal(final Channel ch) {
         pendingPlayUrl = ch.urlAt(altIndex);
         if (preferMpv && mpvView != null && mpvView.isAvailable()) {
+            // 先停 WebView 再让 mpv 出声，避免两个播放器同时响
+            mpvActive = true;
+            stopWebPlayback();
             mpvView.setVisibility(View.VISIBLE);
             mpvView.play(pendingPlayUrl);
+            startMpvPoll();
             return;
         }
+        mpvActive = false;
+        hideMpv();
         String cur = null;
         try { cur = web.getUrl(); } catch (Throwable ignored) {}
         if (jsReady && cur != null && cur.contains("player.html")) {
@@ -1518,6 +1617,14 @@ public class MainActivity extends Activity {
                         .putBoolean("prefer_mpv", preferMpv).apply();
                 panel.mpvEnabled = preferMpv;
                 hideMpv();
+                // 切内核后用新内核重播当前外部源频道，旧内核声音随之停掉，不留双声音
+                Channel curCh = currentChannel();
+                if (curCh != null && curCh.isExternal()) {
+                    waiting = true;
+                    ignorePlayingUntil = SystemClock.uptimeMillis() + PLAYING_GUARD_MS;
+                    startWatchdog(curCh);
+                    navigateExternal(curCh);
+                }
                 Toast.makeText(this,
                         preferMpv ? "已切换为 mpv 原生播放" : "已切换为 WebView 播放",
                         Toast.LENGTH_SHORT).show();
