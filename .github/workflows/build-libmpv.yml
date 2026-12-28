@@ -1,0 +1,54 @@
+name: Build libmpv.so from mpv source
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            abi: arm64-v8a
+          - arch: armv7l
+            abi: armeabi-v7a
+
+    steps:
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y autoconf pkgconf libtool ninja-build \
+            python3-pip gperf nasm unzip wget curl openjdk-17-jdk-headless
+          sudo pip3 install --break-system-packages 'meson<1.13.0'
+
+      - name: Checkout mpv-android buildscripts (open-source build recipes)
+        run: |
+          git clone --depth 1 https://github.com/mpv-android/mpv-android.git mpv-android
+
+      - name: Download Android SDK/NDK and mpv + dependency sources
+        working-directory: mpv-android/buildscripts
+        env:
+          IN_CI: 1
+          WGET: wget --progress=bar:force
+        run: |
+          ./include/download-sdk.sh
+          ./include/download-deps.sh
+
+      - name: Build dependencies and libmpv.so (${{ matrix.arch }})
+        working-directory: mpv-android/buildscripts
+        run: |
+          ./buildall.sh --only-deps mpv --arch ${{ matrix.arch }}
+          ./buildall.sh -n mpv --arch ${{ matrix.arch }}
+          ls -lh prefix/${{ matrix.arch }}/lib/libmpv.so
+          file prefix/${{ matrix.arch }}/lib/libmpv.so
+
+      - name: Upload libmpv.so (${{ matrix.abi }})
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-${{ matrix.abi }}
+          path: mpv-android/buildscripts/prefix/${{ matrix.arch }}/lib/libmpv.so
+          if-no-files-found: error
+          retention-days: 90
