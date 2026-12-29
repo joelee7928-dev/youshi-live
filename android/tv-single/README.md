@@ -23,8 +23,7 @@ android/tv-single/
     │   ├── mpv_bridge.cpp                               # mpv_bridge JNI 实现（与 mpv-android 官方做法一致）
     │   └── include/                                     # mpv/client.h、libavcodec/jni.h 头文件
     ├── assets/
-    │   ├── hls.min.js / player.html / inject.js         # WebView 播放与央视频页面注入脚本
-    │   └── iptv.zip                                     # 内置预置直播源数据（不重复提交，见下文）
+    │   └── hls.min.js / player.html / inject.js         # WebView 播放与央视频页面注入脚本
     ├── res/                                             # 图标、布局资源
     └── jniLibs/<abi>/                                   # 原生库（不提交到 Git，见下文获取方式）
 ```
@@ -41,14 +40,6 @@ android/tv-single/
 
 把上述两类 `.so` 放到 `src/main/jniLibs/<abi>/`，支持的 ABI：`arm64-v8a`、`armeabi-v7a`；模拟器测试另加 `x86_64`。
 `libmpv.so` 是运行时加载的共享库，`libmpvbridge.so` 依赖它在运行时解析，不需要在 `CMakeLists.txt` 中链接 FFmpeg。
-
-## 预置源数据（`assets/iptv.zip`）
-
-`src/main/assets/iptv.zip`（约 42MB）与仓库里 `android/app/src/main/assets/iptv.zip` **内容完全一致**（SHA-256 `44139662632bad975d2ad1d2ac21e1363baf55be0fe16d7a6b0d166aabff9fa7`），为避免仓库重复存放同一个大文件，本目录未再提交该文件。构建前复制一份即可：
-
-```bash
-cp ../app/src/main/assets/iptv.zip src/main/assets/iptv.zip
-```
 
 ## 构建
 
